@@ -1,0 +1,8 @@
+# Run with: ./exprc --batch examples/demo.expr --var x=7
+1 + 2 * 3
+(1 + 2) * 3
+7 / 2
+7 / 2.0
+x > 5 && x < 10
+x != 0 && 100 / x > 10
+let square = x * x; square % 2 == 0 ? square : square + 1

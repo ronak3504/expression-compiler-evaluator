@@ -1,0 +1,438 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Expression Compiler</title>
+<link rel="icon" href="data:,">
+<style>
+:root {
+  color-scheme: light dark;
+  --bg: #f4f6f5; --panel: #ffffff; --ink: #17211d; --muted: #5a6963; --line: #d5dcd9;
+  --accent: #0b6b57; --on-accent: #ffffff;
+  --gone: #a3341f; --gone-bg: #fbeae6; --new: #1f6b2c; --new-bg: #e6f4e8;
+  --mark: #ffe08a; --warn: #855800;
+  --mono: ui-monospace, "Cascadia Code", "SF Mono", Menlo, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #111615; --panel: #1a211f; --ink: #e4ebe8; --muted: #9aaaa4; --line: #313c38;
+    --accent: #5fcdb0; --on-accent: #08201a;
+    --gone: #f49a87; --gone-bg: #3a211c; --new: #8fd79b; --new-bg: #1b3221;
+    --mark: #6b5510; --warn: #e6b450;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.5 system-ui, sans-serif; }
+main { max-width: 1240px; margin: 0 auto; padding: 24px 20px 56px; display: grid; gap: 18px; }
+h1 { font-size: 20px; margin: 0; }
+h2 { font-size: 14px; margin: 0; }
+h3 { font-size: 13px; margin: 0 0 6px; font-weight: 600; color: var(--muted); }
+p { margin: 0; }
+button, input, select, textarea { font: inherit; color: inherit; }
+button, select, input, textarea { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; }
+button, select { padding: 6px 12px; cursor: pointer; }
+input { padding: 6px 10px; font-family: var(--mono); font-size: 14px; min-width: 0; }
+button.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.muted { color: var(--muted); }
+header, .bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; }
+header { justify-content: space-between; }
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 16px; min-width: 0; }
+.panel > h2 { margin-bottom: 12px; }
+.input { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 20px; }
+.input > div { display: grid; gap: 10px; align-content: start; min-width: 0; }
+textarea { width: 100%; min-height: 122px; padding: 10px 12px; resize: vertical; font-family: var(--mono); font-size: 16px; }
+.variable { display: grid; grid-template-columns: 1fr 1.4fr auto; gap: 6px; }
+.switch { display: inline-flex; gap: 8px; align-items: center; cursor: pointer; }
+.switch input { width: 16px; height: 16px; accent-color: var(--accent); }
+#result { display: flex; flex-wrap: wrap; gap: 8px 32px; align-items: baseline; }
+#value { font: 600 28px/1.2 var(--mono); overflow-wrap: anywhere; }
+#value.failed { color: var(--gone); }
+.source { font-family: var(--mono); font-size: 14px; white-space: pre-wrap; overflow-wrap: anywhere; }
+mark { background: var(--mark); color: inherit; border-radius: 2px; }
+#diagnostics { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+#diagnostics .title { font-weight: 600; color: var(--gone); }
+#diagnostics .warning .title { color: var(--warn); }
+.pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; }
+.single .pair { grid-template-columns: minmax(0, 1fr); }
+.scroll { overflow: auto; max-height: 460px; font-family: var(--mono); font-size: 13px; }
+.node { white-space: pre; padding: 0 4px; width: max-content; min-width: 100%; }
+.node:hover, tr.instruction:hover td { background: color-mix(in srgb, var(--accent) 14%, transparent); }
+.tree { color: var(--muted); }
+table { border-collapse: collapse; width: 100%; }
+td, th { text-align: left; padding: 2px 8px; vertical-align: top; }
+#bytecode td { white-space: pre; }
+#bytecode .offset { color: var(--muted); width: 1%; }
+#bytecode .divider { border-left: 1px solid var(--line); }
+#bytecode .gone { background: var(--gone-bg); color: var(--gone); }
+#bytecode .new { background: var(--new-bg); color: var(--new); }
+#profile th { font-weight: 600; border-bottom: 1px solid var(--line); }
+#profile th + th, #profile td + td { text-align: right; font-variant-numeric: tabular-nums; }
+#rewrites td { overflow-wrap: anywhere; }
+#rewrites td:first-child { color: var(--muted); font-family: system-ui, sans-serif; white-space: nowrap; }
+[hidden] { display: none !important; }
+@media (max-width: 860px) {
+  .input, .pair { grid-template-columns: minmax(0, 1fr); }
+}
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Expression Compiler</h1>
+    <label>Example <select id="presets"><option value="">Choose…</option></select></label>
+  </header>
+
+  <form class="panel input" id="form">
+    <div>
+      <label for="expression"><h2>Expression</h2></label>
+      <textarea id="expression" spellcheck="false" autocapitalize="off" autocomplete="off"></textarea>
+      <div class="bar">
+        <button class="primary" type="submit">Evaluate</button>
+        <label class="switch"><input type="checkbox" id="optimize" checked> Optimize</label>
+        <span class="muted">Ctrl+Enter also evaluates</span>
+      </div>
+    </div>
+    <div>
+      <h2>Variables</h2>
+      <div id="variables" style="display:grid;gap:6px"></div>
+      <div><button type="button" id="add">Add variable</button></div>
+      <p class="muted">Values can be 4, 2.5, true or a constant expression.</p>
+    </div>
+  </form>
+
+  <section class="panel" aria-live="polite">
+    <div id="result">
+      <span id="value">…</span>
+      <span id="summary" class="muted"></span>
+    </div>
+  </section>
+
+  <section class="panel" id="diagnosticsPanel" hidden>
+    <h2>Diagnostics</h2>
+    <ul id="diagnostics"></ul>
+  </section>
+
+  <div id="details" style="display:grid;gap:18px">
+    <section class="panel">
+      <h2>Source</h2>
+      <div class="source" id="source"></div>
+      <p class="muted">Point at a tree node or instruction to see the code it came from.</p>
+    </section>
+
+    <section class="panel">
+      <h2>Syntax tree</h2>
+      <div class="pair">
+        <div><h3>Before optimization</h3><div class="scroll" id="astBefore" tabindex="0"></div></div>
+        <div class="optimized"><h3>After optimization</h3><div class="scroll" id="astAfter" tabindex="0"></div></div>
+      </div>
+    </section>
+
+    <section class="panel" id="bytecodePanel">
+      <h2>Bytecode</h2>
+      <div class="scroll" tabindex="0"><table id="bytecode"></table></div>
+    </section>
+
+    <div class="pair" id="bottom">
+      <section class="panel" id="profilePanel">
+        <h2>Profile</h2>
+        <table id="profile"></table>
+      </section>
+      <section class="panel optimized">
+        <h2>Rewrites applied</h2>
+        <div class="scroll"><table id="rewrites"></table></div>
+      </section>
+    </div>
+  </div>
+</main>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+
+const PRESETS = [
+  { name: "Constant folding", expression: "(2 + 3) * 4 - x * 1", variables: { x: "7" } },
+  { name: "Let bindings", expression: "let r = 2.5;\nlet area = 3.14159 * r * r;\nlet unused = r + 1;\narea > limit ? area : limit", variables: { limit: "10" } },
+  { name: "Short-circuit guard", expression: "n != 0 && total / n > 5", variables: { n: "0", total: "100" } },
+  { name: "Dead branch", expression: "1 < 2 ? a + b : a * b / (a - b)", variables: { a: "3", b: "3" } },
+  { name: "Operator precedence", expression: "1 + 2 * 3 == 7 && !(4 % 3 > 1) || false", variables: {} },
+  { name: "Type errors", expression: "(1 < x < 10) || cuont + 1", variables: { x: "5", count: "2" } },
+  { name: "Runtime error", expression: "10 / (x - 5)", variables: { x: "5" } },
+];
+
+function element(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+// ---- input -------------------------------------------------------------
+
+function addVariable(name = "", value = "") {
+  const row = element("div", "variable");
+  const fields = [["Name", name], ["Value", value]].map(([label, text]) => {
+    const input = element("input");
+    input.placeholder = label.toLowerCase();
+    input.setAttribute("aria-label", label);
+    input.spellcheck = false;
+    input.value = text;
+    input.addEventListener("input", schedule);
+    return input;
+  });
+  const remove = element("button", "", "Remove");
+  remove.type = "button";
+  remove.addEventListener("click", () => { row.remove(); schedule(); });
+  row.append(...fields, remove);
+  $("variables").append(row);
+  return fields[0];
+}
+
+function readVariables() {
+  const variables = {};
+  for (const row of $("variables").children) {
+    const [name, value] = [...row.querySelectorAll("input")].map((input) => input.value.trim());
+    if (name || value) variables[name] = value;
+  }
+  return variables;
+}
+
+function load(preset) {
+  $("expression").value = preset.expression;
+  $("variables").replaceChildren();
+  for (const [name, value] of Object.entries(preset.variables)) addVariable(name, value);
+  run();
+}
+
+// ---- requests ----------------------------------------------------------
+
+let timer = 0;
+let latest = 0;
+
+function schedule() {
+  clearTimeout(timer);
+  timer = setTimeout(run, 300);
+}
+
+async function run() {
+  clearTimeout(timer);
+  const request = ++latest;
+  let report;
+  try {
+    const response = await fetch("/api/evaluate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        expression: $("expression").value,
+        variables: readVariables(),
+        optimize: $("optimize").checked,
+      }),
+    });
+    report = await response.json();
+  } catch {
+    report = { error: "Cannot reach the server. Is web/server.py still running?" };
+  }
+  if (request === latest) show(report);  // ignore replies that arrive out of order
+}
+
+// ---- output ------------------------------------------------------------
+
+// Spans are UTF-8 byte offsets; JavaScript strings are UTF-16.
+function splitSource(source, start, end) {
+  const bytes = new TextEncoder().encode(source);
+  const decode = (from, to) => new TextDecoder().decode(bytes.subarray(from, to));
+  return [decode(0, start), decode(start, end), decode(end)];
+}
+
+function sourceWithMark(source, start, end) {
+  const [before, marked, after] = splitSource(source, start, end);
+  // An empty span means "at the end": show a visible blank there.
+  return [before, element("mark", "", marked || "\u00a0"), after];
+}
+
+function show(report) {
+  const failed = report.error !== undefined;
+  $("details").hidden = failed || !report.ast.unoptimized;
+  const value = $("value");
+  value.classList.toggle("failed", failed || !report.result);
+  value.textContent = !failed && report.result ? report.result.text : "No result";
+  $("summary").textContent = failed ? "" : summarize(report);
+  showDiagnostics(report);
+  if ($("details").hidden) return;
+
+  const optimized = report.optimize && report.ast.optimized !== null;
+  $("details").classList.toggle("single", !optimized);
+  for (const node of document.querySelectorAll(".optimized")) node.hidden = !optimized;
+  $("source").textContent = report.expression;
+
+  showTree($("astBefore"), report.ast.unoptimized, report.expression);
+  if (optimized) showTree($("astAfter"), report.ast.optimized, report.expression);
+  $("bytecodePanel").hidden = $("bottom").hidden = !report.bytecode.unoptimized;
+  if (report.bytecode.unoptimized) {
+    showBytecode(report, optimized);
+    showProfile(report.profile, optimized);
+    showRewrites(report.rewrites);
+  }
+}
+
+function summarize(report) {
+  if (!report.result) return "";
+  const { unoptimized, optimized } = report.profile;
+  const count = report.optimize && unoptimized.instruction_count !== optimized.instruction_count
+    ? `${unoptimized.instruction_count} → ${optimized.instruction_count} instructions executed`
+    : `${report.instruction_count} instructions executed`;
+  return `${report.result.type}, ${count}, ${report.runtime_ns} ns`;
+}
+
+function showDiagnostics(report) {
+  const items = report.error !== undefined
+    ? [{ severity: "error", message: report.error }]
+    : report.diagnostics;
+  $("diagnosticsPanel").hidden = items.length === 0;
+  $("diagnostics").replaceChildren(...items.map((item) => {
+    const row = element("li", item.severity);
+    if (item.stage === undefined) {
+      const text = element("div", "source", item.message);
+      row.append(text);
+      return row;
+    }
+    row.append(element("div", "title",
+      `${item.stage} ${item.severity} at ${item.line}:${item.column}: ${item.message}`));
+    const source = element("div", "source");
+    source.append(...sourceWithMark(report.expression, item.start, item.end));
+    row.append(source);
+    if (item.hint) row.append(element("div", "muted", `Hint: ${item.hint}`));
+    return row;
+  }));
+}
+
+function highlightOnHover(node, item, source) {
+  node.addEventListener("mouseenter", () =>
+    $("source").replaceChildren(...sourceWithMark(source, item.start, item.end)));
+  node.addEventListener("mouseleave", () => { $("source").textContent = source; });
+}
+
+function showTree(container, root, source) {
+  const rows = [];
+  const walk = (node, lead, childLead) => {
+    const row = element("div", "node");
+    row.append(element("span", "tree", lead), node.label, element("span", "tree", `  ${node.type}`));
+    highlightOnHover(row, node, source);
+    rows.push(row);
+    node.children.forEach((child, i) => {
+      const last = i === node.children.length - 1;
+      walk(child, childLead + (last ? "└─ " : "├─ "), childLead + (last ? "   " : "│  "));
+    });
+  };
+  walk(root, "", "");
+  container.replaceChildren(...rows);
+}
+
+// Longest common subsequence over instructions. Offsets and jump targets are
+// ignored: they shift whenever anything earlier is removed.
+function align(before, after) {
+  const key = (item) => (item.op.startsWith("JUMP") ? item.op : `${item.op} ${item.operand}`);
+  const a = before.map(key), b = after.map(key);
+  const width = b.length + 1;
+  if (a.length * b.length > 4e6) {  // too big to align; pair rows by position
+    return Array.from({ length: Math.max(a.length, b.length) }, (_, i) => [before[i], after[i], false]);
+  }
+  const lengths = new Uint32Array((a.length + 1) * width);
+  for (let i = a.length - 1; i >= 0; i--) {
+    for (let j = b.length - 1; j >= 0; j--) {
+      lengths[i * width + j] = a[i] === b[j]
+        ? lengths[(i + 1) * width + j + 1] + 1
+        : Math.max(lengths[(i + 1) * width + j], lengths[i * width + j + 1]);
+    }
+  }
+  const rows = [];
+  let i = 0, j = 0;
+  while (i < a.length || j < b.length) {
+    if (i < a.length && j < b.length && a[i] === b[j]) rows.push([before[i++], after[j++], true]);
+    else if (j === b.length || (i < a.length && lengths[(i + 1) * width + j] >= lengths[i * width + j + 1])) {
+      rows.push([before[i++], undefined, false]);
+    } else rows.push([undefined, after[j++], false]);
+  }
+  return rows;
+}
+
+function showBytecode(report, optimized) {
+  const { unoptimized: before, optimized: after } = report.bytecode;
+  const cells = (item, className, sign) => {
+    if (!item) return [element("td"), element("td")];
+    return [
+      element("td", `offset ${className}`, String(item.offset).padStart(4, "0")),
+      element("td", className, `${sign} ${item.op.padEnd(20)} ${item.operand}`.trimEnd()),
+    ];
+  };
+  const head = element("tr");
+  const addHead = (text) => {
+    const cell = element("th", "", text);
+    cell.colSpan = 2;
+    head.append(cell);
+  };
+  addHead(`Before, ${before.length} instructions`);
+  if (optimized) addHead(`After, ${after.length} instructions`);
+  const rows = optimized ? align(before, after) : before.map((item) => [item, undefined, true]);
+  $("bytecode").replaceChildren(head, ...rows.map(([left, right, same]) => {
+    const row = element("tr", "instruction");
+    row.append(...cells(left, same ? "" : "gone", same ? " " : "-"));
+    if (optimized) {
+      const rightCells = cells(right, same ? "" : "new", same ? " " : "+");
+      rightCells[0].classList.add("divider");
+      row.append(...rightCells);
+    }
+    highlightOnHover(row, left ?? right, report.expression);
+    return row;
+  }));
+}
+
+function showProfile({ unoptimized: before, optimized: after }, optimized) {
+  const row = (tag, label, ...values) => {
+    const node = element("tr");
+    node.append(...[label, ...values].slice(0, optimized ? 3 : 2).map((text) => element(tag, "", String(text))));
+    return node;
+  };
+  const opcodes = new Set([...Object.keys(before.opcodes), ...(optimized ? Object.keys(after.opcodes) : [])]);
+  $("profile").replaceChildren(
+    row("th", "Executed", "Before", "After"),
+    row("td", "Time per run (ns)", before.runtime_ns, after.runtime_ns),
+    row("td", "Instructions", before.instruction_count, after.instruction_count),
+    ...[...opcodes].sort().map((op) => row("td", op, before.opcodes[op] ?? 0, after.opcodes[op] ?? 0)),
+  );
+}
+
+function showRewrites(rewrites) {
+  if (rewrites.length === 0) {
+    const row = element("tr");
+    row.append(element("td", "", "Nothing to optimize in this expression."));
+    $("rewrites").replaceChildren(row);
+    return;
+  }
+  $("rewrites").replaceChildren(...rewrites.map((rewrite) => {
+    const row = element("tr");
+    row.append(element("td", "", rewrite.pass), element("td", "", `${rewrite.before} → ${rewrite.after}`));
+    return row;
+  }));
+}
+
+// ---- wiring ------------------------------------------------------------
+
+for (const [i, preset] of PRESETS.entries()) $("presets").append(new Option(preset.name, String(i)));
+$("presets").addEventListener("change", (event) => {
+  if (event.target.value !== "") load(PRESETS[Number(event.target.value)]);
+});
+$("form").addEventListener("submit", (event) => { event.preventDefault(); run(); });
+$("expression").addEventListener("input", schedule);
+$("expression").addEventListener("keydown", (event) => {
+  if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) { event.preventDefault(); run(); }
+});
+$("optimize").addEventListener("change", run);
+$("add").addEventListener("click", () => addVariable().focus());
+// "#2" in the URL opens the second example directly.
+const linked = PRESETS[Number(location.hash.slice(1)) - 1];
+load(linked ?? PRESETS[1]);
+</script>
+</body>
+</html>
